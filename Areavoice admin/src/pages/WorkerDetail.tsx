@@ -72,8 +72,8 @@ export const WorkerDetail = () => {
 
         const allComplaints = complaintData || [];
 
-        const active = allComplaints.filter((c: any) => !['resolved', 'rejected'].includes(c.status));
-        const resolved = allComplaints.filter((c: any) => c.status === 'resolved');
+        const active = allComplaints.filter((c: any) => !['resolved', 'rejected'].includes((c.status || '').toLowerCase()));
+        const resolved = allComplaints.filter((c: any) => (c.status || '').toLowerCase() === 'resolved');
 
         setActiveComplaints(active);
         setResolvedComplaints(resolved);

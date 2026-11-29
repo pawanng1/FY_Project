@@ -3,9 +3,10 @@
 # dependencies
 node_modules/
 
-# Expo
+# Expo & Web build outputs
 .expo/
 dist/
+build/
 web-build/
 expo-env.d.ts
 

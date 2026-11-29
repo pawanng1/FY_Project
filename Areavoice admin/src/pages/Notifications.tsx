@@ -17,8 +17,10 @@ import { motion, AnimatePresence } from 'motion/react';
 import { supabase } from '../utils/supabase';
 
 const getRelativeTime = (dateStr: string): string => {
+  if (!dateStr) return 'Recently';
   const now = new Date();
   const date = new Date(dateStr);
+  if (isNaN(date.getTime())) return 'Recently';
   const diffInSeconds = Math.floor((now.getTime() - date.getTime()) / 1000);
   if (diffInSeconds < 60) return 'Just now';
   if (diffInSeconds < 3600) return `${Math.floor(diffInSeconds / 60)} minutes ago`;

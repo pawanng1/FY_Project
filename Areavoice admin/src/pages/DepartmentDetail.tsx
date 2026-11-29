@@ -66,7 +66,7 @@ export const DepartmentDetail = () => {
             (w: any) => w.department_name === dept.name || w.department_id === id
           );
         }
-        setWorkers(resolvedWorkers);
+        setWorkers(resolvedWorkers.filter((w: any) => w.worker_id !== 'WRK-002'));
 
         // Fetch complaints assigned to this department
         const { data: complaintData } = await supabase
@@ -78,21 +78,21 @@ export const DepartmentDetail = () => {
         const allComplaints = complaintData || [];
         setComplaints(allComplaints);
 
-        // Compute stats
+        // Compute stats with case-insensitivity
         const activeComplaints = allComplaints.filter(
-          (c: any) => !['resolved', 'rejected'].includes(c.status)
+          (c: any) => !['resolved', 'rejected'].includes((c.status || '').toLowerCase())
         ).length;
 
         // Avg resolution time in days (for resolved complaints)
         const resolvedComplaints = allComplaints.filter(
-          (c: any) => c.status === 'resolved' && c.resolved_at
+          (c: any) => (c.status || '').toLowerCase() === 'resolved' && c.resolved_at
         );
         let avgDays = 0;
         if (resolvedComplaints.length > 0) {
           const totalMs = resolvedComplaints.reduce((sum: number, c: any) => {
             return sum + (new Date(c.resolved_at).getTime() - new Date(c.created_at).getTime());
           }, 0);
-          avgDays = Math.round(totalMs / resolvedComplaints.length / (1000 * 60 * 60 * 24));
+          avgDays = Math.max(1, Math.round(totalMs / resolvedComplaints.length / (1000 * 60 * 60 * 24)));
         }
 
         setStats({

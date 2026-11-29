@@ -17,10 +17,26 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
-import { ArrowUp, MoreVertical, Download, X, MapPin } from 'lucide-react';
+import {
+  ArrowUp,
+  MoreVertical,
+  Download,
+  X,
+  MapPin,
+  Layers,
+  Bot,
+  Trash2,
+  CheckCircle,
+  AlertTriangle,
+  Loader2,
+  Sparkles,
+} from 'lucide-react';
 import { getRelativeTime } from '../utils/mockData';
 import { supabase } from '../utils/supabase';
 import { motion } from 'motion/react';
+import { getPriorityBadge } from '../utils/deduplication';
+import { flagAndDeleteFraudComplaint } from '../utils/lifecycleService';
+import { batchVerifyAllComplaints } from '../utils/batchAiVerifyService';
 
 const statusColors = {
   Pending: 'bg-[#FEF3C7] text-[#F59E0B] border-[#FDE68A]',
@@ -48,21 +64,11 @@ export const Complaints = () => {
   const [selectedComplaints, setSelectedComplaints] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('latest');
+  const [sortBy, setSortBy] = useState('priority');
   const [complaints, setComplaints] = useState<any[]>([]);
-
-  useEffect(() => {
-    const fetchComplaints = async () => {
-      const { data, error } = await supabase
-        .from('complaints')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (!error && data) {
-        setComplaints(data);
-      }
-    };
-    fetchComplaints();
-  }, []);
+  const [toastMsg, setToastMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [aiVerifying, setAiVerifying] = useState(false);
 
   const fetchComplaints = async () => {
     const { data, error } = await supabase
@@ -74,14 +80,63 @@ export const Complaints = () => {
     }
   };
 
+  useEffect(() => {
+    fetchComplaints();
+
+    const channel = supabase
+      .channel('complaints-table-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'complaints' }, () => {
+        fetchComplaints();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
   const updateStatus = async (id: string, status: string) => {
     const { error } = await supabase
       .from('complaints')
       .update({ status })
       .eq('id', id);
     if (!error) {
+      setToastMsg(`Status updated to ${status}`);
+      setTimeout(() => setToastMsg(''), 3000);
       await fetchComplaints();
     }
+  };
+
+  const handleDeleteFraud = async (id: string, num: string) => {
+    if (!window.confirm(`⚠️ FLAG AS FRAUD & DELETE\n\nPermanently delete complaint ${num} and its photos immediately? This cannot be undone.`)) {
+      return;
+    }
+    const ok = await flagAndDeleteFraudComplaint(id);
+    if (ok) {
+      setToastMsg(`✅ Complaint ${num} deleted successfully.`);
+      fetchComplaints();
+      setTimeout(() => setToastMsg(''), 4000);
+    } else {
+      setErrorMsg('Failed to delete fraud complaint.');
+      setTimeout(() => setErrorMsg(''), 4000);
+    }
+  };
+
+  const handleBatchAiVerify = async () => {
+    setAiVerifying(true);
+    const res = await batchVerifyAllComplaints();
+    if (res.verifiedCount > 0) {
+      setToastMsg(`✨ AI Batch Verified ${res.verifiedCount} complaint(s) successfully!`);
+      fetchComplaints();
+      setTimeout(() => setToastMsg(''), 5000);
+    } else if (res.totalProcessed === 0) {
+      setToastMsg('All complaints are already verified or assigned.');
+      setTimeout(() => setToastMsg(''), 3000);
+    } else {
+      setErrorMsg(`AI verification finished with issues: ${res.errors.join(', ')}`);
+      setTimeout(() => setErrorMsg(''), 5000);
+    }
+    setAiVerifying(false);
   };
 
   const handleSelectAll = (checked: boolean | 'indeterminate') => {
@@ -100,33 +155,81 @@ export const Complaints = () => {
     }
   };
 
-  const filteredComplaints = complaints.filter(complaint => {
-    const matchesTab = activeTab === 'All' || complaint.status === activeTab;
-    const matchesCategory = categoryFilter === 'all' || complaint.category === categoryFilter;
-    const matchesSearch = !searchQuery || 
-      complaint.complaint_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      complaint.address?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      complaint.citizen_name?.toLowerCase().includes(searchQuery.toLowerCase());
-    
-    return matchesTab && matchesCategory && matchesSearch;
-  });
+  const filteredComplaints = complaints
+    .filter(complaint => {
+      const normStatus = (complaint.status || '').toLowerCase().replace(/[_\s]+/g, '');
+      const normTab = activeTab.toLowerCase().replace(/[_\s]+/g, '');
+      const matchesTab = activeTab === 'All' || normStatus === normTab;
+      const matchesCategory =
+        categoryFilter === 'all' ||
+        (complaint.category || '').toLowerCase() === categoryFilter.toLowerCase();
+      const matchesSearch =
+        !searchQuery ||
+        complaint.complaint_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        complaint.address?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        complaint.citizen_name?.toLowerCase().includes(searchQuery.toLowerCase());
+
+      return matchesTab && matchesCategory && matchesSearch;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'priority') {
+        return (b.priority_score || 50) - (a.priority_score || 50);
+      }
+      if (sortBy === 'upvotes') {
+        return (b.upvotes_count || 0) - (a.upvotes_count || 0);
+      }
+      if (sortBy === 'oldest') {
+        return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      }
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
 
   return (
     <div className="space-y-6">
+      {/* Toast Notifications */}
+      {toastMsg && (
+        <motion.div
+          initial={{ opacity: 0, y: -10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-[#D1FAE5] border border-[#A7F3D0] text-[#065F46] rounded-xl px-4 py-3 text-sm flex items-center gap-2 shadow-sm"
+        >
+          <CheckCircle className="w-5 h-5 shrink-0 text-[#10B981]" />
+          <span>{toastMsg}</span>
+        </motion.div>
+      )}
+
+      {errorMsg && (
+        <motion.div
+          initial={{ opacity: 0, y: -10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-[#FEE2E2] border border-[#FECACA] text-[#991B1B] rounded-xl px-4 py-3 text-sm flex items-center gap-2 shadow-sm"
+        >
+          <AlertTriangle className="w-5 h-5 shrink-0 text-[#EF4444]" />
+          <span>{errorMsg}</span>
+        </motion.div>
+      )}
+
       {/* Page Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-4">
         <div>
           <h1 className="text-3xl font-bold text-[#1F2937]">Complaints Management</h1>
-          <p className="text-[#6B7280] mt-1">View and manage all civic complaints</p>
+          <p className="text-[#6B7280] mt-1">Autonomous AI Triage, Dynamic Priority &amp; Department Routing</p>
         </div>
-        <div className="flex gap-3">
-          <Button variant="outline" className="gap-2">
-            <Download className="w-4 h-4" />
-            Export
+        <div className="flex items-center gap-3 flex-wrap">
+          <Button
+            onClick={handleBatchAiVerify}
+            disabled={aiVerifying}
+            className="bg-[#2563EB] hover:bg-[#1D4ED8] active:bg-[#1E40AF] text-white shadow-sm gap-2"
+          >
+            {aiVerifying ? (
+              <><Loader2 className="w-4 h-4 animate-spin" /> Verifying All by AI...</>
+            ) : (
+              <><Sparkles className="w-4 h-4" /> ⚡ AI Verify All Complaints</>
+            )}
           </Button>
-          <Button asChild className="bg-[#2563EB] hover:bg-[#1E40AF]">
+          <Button asChild variant="outline">
             <Link to="/map">
-              <MapPin className="w-4 h-4 mr-2" />
+              <MapPin className="w-4 h-4 mr-2 text-[#2563EB]" />
               Map View
             </Link>
           </Button>
@@ -134,26 +237,40 @@ export const Complaints = () => {
       </div>
 
       {/* Tabs */}
-      <div className="bg-white rounded-xl border border-[#E5E7EB]">
-        <div className="flex items-center gap-1 p-1 overflow-x-auto">
-          {tabs.map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${
-                activeTab === tab
-                  ? 'bg-[#2563EB] text-white shadow-sm'
-                  : 'text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#1F2937]'
-              }`}
-            >
-              {tab}
-            </button>
-          ))}
+      <div className="bg-white rounded-xl border border-[#E5E7EB] shadow-xs">
+        <div className="flex items-center gap-1 p-1.5 overflow-x-auto">
+          {tabs.map((tab) => {
+            const count = tab === 'All'
+              ? complaints.length
+              : complaints.filter(c => c.status === tab).length;
+            return (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab)}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-150 cursor-pointer active:scale-95 whitespace-nowrap flex items-center gap-2 ${
+                  activeTab === tab
+                    ? 'bg-[#2563EB] text-white shadow-sm'
+                    : 'text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#1F2937] active:bg-[#E5E7EB]'
+                }`}
+              >
+                <span>{tab}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-xs font-semibold ${
+                    activeTab === tab
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[#F3F4F6] text-[#6B7280]'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
       {/* Filters */}
-      <div className="bg-white rounded-xl p-4 border border-[#E5E7EB]">
+      <div className="bg-white rounded-xl p-4 border border-[#E5E7EB] shadow-xs">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div>
             <Input
@@ -170,11 +287,13 @@ export const Complaints = () => {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Categories</SelectItem>
-                <SelectItem value="Pothole">Pothole</SelectItem>
-                <SelectItem value="Garbage">Garbage</SelectItem>
-                <SelectItem value="Streetlight">Streetlight</SelectItem>
-                <SelectItem value="Water Leakage">Water Leakage</SelectItem>
-                <SelectItem value="Other">Other</SelectItem>
+                <SelectItem value="pothole">Pothole</SelectItem>
+                <SelectItem value="garbage">Garbage</SelectItem>
+                <SelectItem value="broken_streetlight">Streetlight</SelectItem>
+                <SelectItem value="water_leakage">Water Leakage</SelectItem>
+                <SelectItem value="damaged_road">Damaged Road</SelectItem>
+                <SelectItem value="illegal_dumping">Illegal Dumping</SelectItem>
+                <SelectItem value="other">Other</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -184,49 +303,18 @@ export const Complaints = () => {
                 <SelectValue placeholder="Sort by" />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="priority">🔥 High Priority First</SelectItem>
                 <SelectItem value="latest">Latest First</SelectItem>
                 <SelectItem value="oldest">Oldest First</SelectItem>
                 <SelectItem value="upvotes">Most Upvoted</SelectItem>
-                <SelectItem value="priority">High Priority</SelectItem>
               </SelectContent>
             </Select>
           </div>
+          <div className="flex items-center justify-end text-xs text-[#6B7280] font-medium pr-1">
+            Showing {filteredComplaints.length} of {complaints.length} complaints
+          </div>
         </div>
       </div>
-
-      {/* Bulk Actions Bar */}
-      {selectedComplaints.length > 0 && (
-        <motion.div
-          initial={{ opacity: 0, y: -10 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="bg-[#DBEAFE] border border-[#2563EB] rounded-xl p-4 flex items-center justify-between"
-        >
-          <div className="flex items-center gap-4">
-            <span className="text-sm font-medium text-[#1F2937]">
-              {selectedComplaints.length} complaint{selectedComplaints.length !== 1 ? 's' : ''} selected
-            </span>
-            <div className="flex gap-2">
-              <Button size="sm" variant="outline" className="bg-white">
-                Approve All
-              </Button>
-              <Button size="sm" variant="outline" className="bg-white">
-                Assign Department
-              </Button>
-              <Button size="sm" variant="outline" className="bg-white text-[#EF4444] border-[#EF4444]">
-                Mark Fraudulent
-              </Button>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setSelectedComplaints([])}
-          >
-            <X className="w-4 h-4 mr-1" />
-            Clear Selection
-          </Button>
-        </motion.div>
-      )}
 
       {/* Table */}
       <div className="bg-white rounded-xl shadow-sm border border-[#E5E7EB] overflow-hidden">
@@ -236,170 +324,201 @@ export const Complaints = () => {
               <tr>
                 <th className="px-6 py-3 text-left">
                   <Checkbox
-                    checked={selectedComplaints.length === filteredComplaints.length && filteredComplaints.length > 0}
+                    checked={
+                      selectedComplaints.length === complaints.length &&
+                      complaints.length > 0
+                    }
                     onCheckedChange={handleSelectAll}
                   />
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
-                  ID & Photo
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
+                  Complaint ID
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
+                  Dynamic Priority
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
                   Category
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
                   Description
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
-                  Location
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
-                  Citizen
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
-                  Upvotes
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
-                  AI Score
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
                   Status
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
-                  Submitted
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
+                  Assigned Worker
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-[#6B7280] uppercase tracking-wider">
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
+                  Citizen
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
+                  Upvotes
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
+                  Created
+                </th>
+                <th className="px-6 py-3 text-right text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
                   Actions
                 </th>
               </tr>
             </thead>
-            <tbody className="bg-white divide-y divide-[#E5E7EB]">
-              {filteredComplaints.map((complaint) => (
-                <motion.tr
-                  key={complaint.id}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="hover:bg-[#F9FAFB] transition-colors"
-                >
-                  <td className="px-6 py-4">
-                    <Checkbox
-                      checked={selectedComplaints.includes(complaint.id)}
-                      onCheckedChange={(checked: boolean | 'indeterminate') => handleSelectComplaint(complaint.id, checked === true)}
-                    />
+            <tbody className="divide-y divide-[#E5E7EB]">
+              {filteredComplaints.length === 0 ? (
+                <tr>
+                  <td colSpan={11} className="px-6 py-12 text-center text-[#6B7280]">
+                    No complaints found matching criteria.
                   </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="flex items-center gap-3">
-                      <img
-                        src={complaint.photo_url}
-                        alt={complaint.category}
-                        className="w-12 h-12 rounded-lg object-cover"
-                      />
-                      <Link
-                        to={`/complaints/${complaint.id}`}
-                        className="text-sm font-medium text-[#2563EB] hover:text-[#1E40AF]"
-                      >
-                        {complaint.complaint_number}
-                      </Link>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <Badge
-                      variant="outline"
+                </tr>
+              ) : (
+                filteredComplaints.map((complaint) => {
+                  const priorityScore = complaint.priority_score ?? (
+                    complaint.category === 'water_leakage' || complaint.category === 'damaged_road' ? 75 :
+                    complaint.category === 'pothole' || complaint.category === 'broken_streetlight' ? 65 : 45
+                  );
+                  const priority = getPriorityBadge(priorityScore);
+                  const isAssigned = !!complaint.worker_assigned;
+                  return (
+                    <motion.tr
+                      key={complaint.id}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      className="hover:bg-[#F9FAFB] transition-colors"
                     >
-                      {categoryLabels[complaint.category] || complaint.category}
-                    </Badge>
-                  </td>
-                  <td className="px-6 py-4 max-w-xs">
-                    <p className="text-sm text-[#1F2937] line-clamp-2">
-                      {complaint.description}
-                    </p>
-                  </td>
-                  <td className="px-6 py-4 max-w-xs">
-                    <div className="text-sm text-[#1F2937] truncate" title={complaint.address}>
-                      {complaint.address}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="text-sm text-[#1F2937]">{complaint.citizen_name}</div>
-                    <div className="text-xs text-[#6B7280]">{complaint.citizen_phone}</div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="flex items-center gap-1">
-                      <ArrowUp className="w-4 h-4 text-[#EF4444]" />
-                      <span className="font-medium text-sm">{complaint.upvotes_count}</span>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                      <div className="w-full max-w-[60px] bg-[#E5E7EB] rounded-full h-2">
-                        <div
-                          className="bg-[#10B981] h-2 rounded-full"
-                          style={{ width: `${(complaint.ai_confidence || 0.9) * 100}%` }}
+                      <td className="px-6 py-4">
+                        <Checkbox
+                          checked={selectedComplaints.includes(complaint.id)}
+                          onCheckedChange={(checked: boolean | 'indeterminate') =>
+                            handleSelectComplaint(complaint.id, checked === true)
+                          }
                         />
-                      </div>
-                      <span className="text-xs text-[#6B7280]">
-                        {Math.round((complaint.ai_confidence || 0.9) * 100)}%
-                      </span>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <Badge
-                      variant="outline"
-                      className={statusColors[complaint.status as keyof typeof statusColors] || ''}
-                    >
-                      {complaint.status}
-                    </Badge>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-[#6B7280]">
-                    {getRelativeTime(new Date(complaint.created_at))}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
-                          <MoreVertical className="w-4 h-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem asChild>
-                          <Link to={`/complaints/${complaint.id}`}>View Full Details</Link>
-                        </DropdownMenuItem>
-                        {complaint.status === 'Pending' && (
-                          <>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={complaint.photo_url}
+                            alt={complaint.category}
+                            className="w-12 h-12 rounded-lg object-cover border border-[#E5E7EB]"
+                            onError={(e: any) => {
+                              e.target.style.display = 'none';
+                            }}
+                          />
+                          <div>
+                            <Link
+                              to={`/complaints/${complaint.id}`}
+                              className="text-sm font-semibold text-[#2563EB] hover:text-[#1E40AF]"
+                            >
+                              {complaint.complaint_number}
+                            </Link>
+                            {complaint.is_master && complaint.duplicate_count > 0 && (
+                              <div className="flex items-center gap-1 text-[11px] font-semibold text-[#8B5CF6]">
+                                <Layers className="w-3 h-3" /> Master ({complaint.duplicate_count + 1})
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <div className="flex flex-col gap-1">
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold w-fit shadow-xs"
+                            style={{ color: priority.color, backgroundColor: priority.bgColor }}
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: priority.color }} />
+                            {priority.label} Priority
+                          </span>
+                          {complaint.severity && (
+                            <span className="text-[10px] text-[#6B7280] pl-1 font-medium">
+                              Severity: {complaint.severity}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <Badge variant="outline">
+                          {categoryLabels[complaint.category] || complaint.category}
+                        </Badge>
+                      </td>
+                      <td className="px-6 py-4 max-w-xs">
+                        <p className="text-sm text-[#1F2937] line-clamp-2">
+                          {complaint.description || 'No description provided'}
+                        </p>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <Badge
+                          variant="outline"
+                          className={statusColors[complaint.status as keyof typeof statusColors] || ''}
+                        >
+                          {complaint.status}
+                        </Badge>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        {isAssigned ? (
+                          <div className="flex items-center gap-2">
+                            <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#2563EB] to-[#1E40AF] flex items-center justify-center text-white text-xs font-bold">
+                              {complaint.worker_assigned?.charAt(0) || 'W'}
+                            </div>
+                            <div>
+                              <p className="text-sm font-medium text-[#1F2937]">
+                                {complaint.worker_assigned}
+                              </p>
+                              <p className="text-[11px] text-[#6B7280]">
+                                {complaint.department_assigned || 'Public Works'}
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center text-xs text-[#6B7280] font-medium bg-[#F3F4F6] px-2.5 py-1 rounded-md">
+                            Unassigned
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <p className="text-sm text-[#1F2937] font-medium">
+                          {complaint.citizen_name || 'Anonymous'}
+                        </p>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <div className="flex items-center gap-1 text-sm font-medium text-[#1F2937]">
+                          <ArrowUp className="w-4 h-4 text-[#EF4444]" />
+                          <span>{complaint.upvotes_count || 0}</span>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-[#6B7280]">
+                        {getRelativeTime(complaint.created_at)}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-right">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
+                              <MoreVertical className="w-4 h-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-48">
+                            <DropdownMenuItem asChild>
+                              <Link to={`/complaints/${complaint.id}`}>View Full Details</Link>
+                            </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => updateStatus(complaint.id, 'Verified')}>
-                              Verify & Approve
+                              Verify Complaint
                             </DropdownMenuItem>
-                            <DropdownMenuItem className="text-[#EF4444]" onClick={() => updateStatus(complaint.id, 'Rejected')}>
-                              Mark as Fraudulent
+                            <DropdownMenuItem onClick={() => updateStatus(complaint.id, 'Resolved')}>
+                              Mark as Resolved
                             </DropdownMenuItem>
-                          </>
-                        )}
-                        {complaint.status === 'Resolved' && (
-                          <DropdownMenuItem onClick={() => updateStatus(complaint.id, 'Pending')}>
-                            Reopen Complaint
-                          </DropdownMenuItem>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </td>
-                </motion.tr>
-              ))}
+                            <DropdownMenuItem
+                              onClick={() => handleDeleteFraud(complaint.id, complaint.complaint_number)}
+                              className="text-[#EF4444] focus:text-[#DC2626] font-medium"
+                            >
+                              <Trash2 className="w-4 h-4 mr-2" /> Flag Fraud &amp; Delete
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </td>
+                    </motion.tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
-        </div>
-
-        {/* Pagination */}
-        <div className="px-6 py-4 border-t border-[#E5E7EB] flex items-center justify-between">
-          <div className="text-sm text-[#6B7280]">
-            Showing 1-{filteredComplaints.length} of {filteredComplaints.length} complaints
-          </div>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" disabled>
-              Previous
-            </Button>
-            <Button variant="outline" size="sm" disabled>
-              Next
-            </Button>
-          </div>
         </div>
       </div>
     </div>

@@ -35,20 +35,77 @@ export const Workers = () => {
 
   useEffect(() => {
     const fetchWorkers = async () => {
-      const { data, error } = await supabase
+      // 1. Fetch workers
+      const { data: workerList } = await supabase
         .from('profiles')
         .select('*, departments(name)')
         .eq('role', 'worker');
-      if (!error && data) {
-        setWorkers(data);
-      }
+
+      if (!workerList) return;
+      const filteredWorkerList = workerList.filter((w: any) => w.worker_id !== 'WRK-002');
+
+      // 2. Fetch all complaints
+      const { data: allComplaints } = await supabase
+        .from('complaints')
+        .select('id, worker_id, status, created_at, resolved_at');
+
+      const complaints = allComplaints || [];
+
+      // 3. Enrich workers with real data
+      const enriched = filteredWorkerList.map((w: any) => {
+        const assigned = complaints.filter((c: any) => c.worker_id === w.id);
+        const active = assigned.filter((c: any) => {
+          const s = (c.status || '').toLowerCase();
+          return !['resolved', 'rejected'].includes(s);
+        }).length;
+        const completed = assigned.filter((c: any) => (c.status || '').toLowerCase() === 'resolved');
+
+        let avgDays = 0;
+        if (completed.length > 0) {
+          const totalMs = completed.reduce((sum: number, c: any) => {
+            if (!c.resolved_at) return sum;
+            return sum + (new Date(c.resolved_at).getTime() - new Date(c.created_at).getTime());
+          }, 0);
+          const withDates = completed.filter((c: any) => c.resolved_at).length;
+          if (withDates > 0) {
+            avgDays = Math.max(1, Math.round(totalMs / withDates / (1000 * 60 * 60 * 24)));
+          }
+        }
+
+        const total = assigned.length;
+        const perf = total > 0 ? Math.round((completed.length / total) * 100) : (w.performance_score || 95);
+
+        return {
+          ...w,
+          active_complaints: active,
+          completed_complaints: completed.length,
+          avg_resolution_time: avgDays,
+          performance_score: perf,
+        };
+      });
+
+      setWorkers(enriched);
     };
+
     const fetchDepartments = async () => {
       const { data } = await supabase.from('departments').select('*');
       if (data) setDepartments(data);
     };
+
     fetchWorkers();
     fetchDepartments();
+
+    // Live sync
+    const channel = supabase
+      .channel('workers-complaints-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'complaints' }, () => {
+        fetchWorkers();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, []);
 
   const filteredWorkers = workers.filter(worker => {

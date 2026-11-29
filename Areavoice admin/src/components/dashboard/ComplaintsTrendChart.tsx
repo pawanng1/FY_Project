@@ -130,6 +130,17 @@ export const ComplaintsTrendChart = () => {
     };
 
     fetchData();
+
+    const channel = supabase
+      .channel('trend-chart-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'complaints' }, () => {
+        fetchData();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, [activeFilter]);
 
   return (

@@ -40,10 +40,10 @@ const CATEGORY_LABELS: Record<string, string> = {
   other: 'Other',
 };
 
-type Period = 'Last 7 Days' | 'Last Month' | 'Last 3 Months';
+type Period = 'Last 7 Days' | 'Last Month' | 'Last 3 Months' | 'All Time';
 
 export const Analytics = () => {
-  const [timePeriod, setTimePeriod] = useState<Period>('Last Month');
+  const [timePeriod, setTimePeriod] = useState<Period>('All Time');
   const [loading, setLoading] = useState(true);
 
   // Summary metrics
@@ -64,24 +64,34 @@ export const Analytics = () => {
       setLoading(true);
 
       const now = new Date();
-      let fromDate = new Date(now);
-      if (timePeriod === 'Last 7 Days') fromDate.setDate(fromDate.getDate() - 7);
-      else if (timePeriod === 'Last Month') fromDate.setMonth(fromDate.getMonth() - 1);
-      else fromDate.setMonth(fromDate.getMonth() - 3);
+      let query = supabase.from('complaints').select('*');
 
-      // Fetch all complaints in the period
-      const { data: complaints } = await supabase
-        .from('complaints')
-        .select('*')
-        .gte('created_at', fromDate.toISOString());
+      if (timePeriod === 'Last 7 Days') {
+        const fromDate = new Date(now);
+        fromDate.setDate(fromDate.getDate() - 7);
+        query = query.gte('created_at', fromDate.toISOString());
+      } else if (timePeriod === 'Last Month') {
+        const fromDate = new Date(now);
+        fromDate.setMonth(fromDate.getMonth() - 1);
+        query = query.gte('created_at', fromDate.toISOString());
+      } else if (timePeriod === 'Last 3 Months') {
+        const fromDate = new Date(now);
+        fromDate.setMonth(fromDate.getMonth() - 3);
+        query = query.gte('created_at', fromDate.toISOString());
+      }
 
+      const { data: complaints } = await query;
       const allComplaints = complaints || [];
+
+      const isResolved = (s: string) => (s || '').toLowerCase() === 'resolved';
+      const isRejected = (s: string) => (s || '').toLowerCase() === 'rejected';
+      const normStatus = (s: string) => (s || '').toLowerCase().replace(/ /g, '_');
 
       // === Key Metrics ===
       setTotalComplaints(allComplaints.length);
-      setRejectedCount(allComplaints.filter(c => c.status === 'rejected').length);
+      setRejectedCount(allComplaints.filter(c => isRejected(c.status)).length);
 
-      const resolved = allComplaints.filter(c => c.status === 'resolved');
+      const resolved = allComplaints.filter(c => isResolved(c.status));
       const rate = allComplaints.length > 0
         ? Math.round((resolved.length / allComplaints.length) * 100)
         : 0;
@@ -91,7 +101,7 @@ export const Analytics = () => {
       if (resolvedWithDates.length > 0) {
         const totalMs = resolvedWithDates.reduce((sum: number, c: any) =>
           sum + (new Date(c.resolved_at).getTime() - new Date(c.created_at).getTime()), 0);
-        setAvgResolutionDays(Math.round(totalMs / resolvedWithDates.length / (1000 * 60 * 60 * 24)));
+        setAvgResolutionDays(Math.max(1, Math.round(totalMs / resolvedWithDates.length / (1000 * 60 * 60 * 24))));
       } else {
         setAvgResolutionDays(0);
       }
@@ -104,7 +114,6 @@ export const Analytics = () => {
         for (let i = 6; i >= 0; i--) {
           const d = new Date(now);
           d.setDate(d.getDate() - i);
-          const key = d.toLocaleDateString('en-US', { weekday: 'short' });
           trendMap.set(d.toISOString().split('T')[0], { registered: 0, resolved: 0, pending: 0 });
         }
         for (const c of allComplaints) {
@@ -112,8 +121,8 @@ export const Analytics = () => {
           if (trendMap.has(key)) {
             const e = trendMap.get(key)!;
             e.registered++;
-            if (c.status === 'resolved') e.resolved++;
-            else if (['pending', 'verified'].includes(c.status)) e.pending++;
+            if (isResolved(c.status)) e.resolved++;
+            else if (['pending', 'verified'].includes(normStatus(c.status))) e.pending++;
           }
         }
         const result = Array.from(trendMap.entries()).map(([k, v]) => ({
@@ -122,7 +131,6 @@ export const Analytics = () => {
         }));
         setTrendData(result);
       } else {
-        // Month or 3 months — group by month
         for (let i = numPoints - 1; i >= 0; i--) {
           const d = new Date(now);
           d.setMonth(d.getMonth() - i);
@@ -135,8 +143,8 @@ export const Analytics = () => {
           if (trendMap.has(key)) {
             const e = trendMap.get(key)!;
             e.registered++;
-            if (c.status === 'resolved') e.resolved++;
-            else if (['pending', 'verified'].includes(c.status)) e.pending++;
+            if (isResolved(c.status)) e.resolved++;
+            else if (['pending', 'verified'].includes(normStatus(c.status))) e.pending++;
           }
         }
         const result = Array.from(trendMap.entries()).map(([k, v]) => ({
@@ -165,7 +173,8 @@ export const Analytics = () => {
       // === Status Distribution ===
       const statusMap = new Map<string, number>();
       for (const c of allComplaints) {
-        statusMap.set(c.status, (statusMap.get(c.status) || 0) + 1);
+        const ns = normStatus(c.status);
+        statusMap.set(ns, (statusMap.get(ns) || 0) + 1);
       }
       setStatusData([
         { name: 'Resolved', value: statusMap.get('resolved') || 0, color: '#10B981' },
@@ -179,55 +188,34 @@ export const Analytics = () => {
       // === Department Performance ===
       const { data: depts } = await supabase.from('departments').select('*');
       if (depts) {
-        const deptStats = await Promise.all(depts.map(async (dept: any) => {
-          const { count: assignedCount } = await supabase
-            .from('complaints')
-            .select('*', { count: 'exact', head: true })
-            .eq('department_id', dept.id)
-            .gte('created_at', fromDate.toISOString());
-
-          const { count: resolvedCount } = await supabase
-            .from('complaints')
-            .select('*', { count: 'exact', head: true })
-            .eq('department_id', dept.id)
-            .eq('status', 'resolved')
-            .gte('created_at', fromDate.toISOString());
-
-          const total = assignedCount || 0;
-          const res = resolvedCount || 0;
-          const rate = total > 0 ? Math.round((res / total) * 100) : 0;
-          return { name: dept.name, total, resolved: res, rate };
-        }));
+        const deptStats = depts.map((dept: any) => {
+          const deptComplaints = allComplaints.filter(c => c.department_id === dept.id);
+          const resCount = deptComplaints.filter(c => isResolved(c.status)).length;
+          const total = deptComplaints.length;
+          const deptRate = total > 0 ? Math.round((resCount / total) * 100) : 0;
+          return { name: dept.name, total, resolved: resCount, rate: deptRate };
+        });
         setDepartmentData(deptStats);
       }
 
       // === Worker Leaderboard ===
       const { data: workerProfiles } = await supabase
         .from('profiles')
-        .select('id, name, department_id')
+        .select('id, name, department_id, worker_id')
         .eq('role', 'worker');
 
       if (workerProfiles) {
-        const leaderboard = await Promise.all(workerProfiles.map(async (w: any) => {
-          const { count: completed } = await supabase
-            .from('complaints')
-            .select('*', { count: 'exact', head: true })
-            .eq('worker_id', w.id)
-            .eq('status', 'resolved');
-
-          const { count: active } = await supabase
-            .from('complaints')
-            .select('*', { count: 'exact', head: true })
-            .eq('worker_id', w.id)
-            .neq('status', 'resolved')
-            .neq('status', 'rejected');
-
+        const filteredWorkers = workerProfiles.filter((w: any) => w.worker_id !== 'WRK-002');
+        const leaderboard = filteredWorkers.map((w: any) => {
+          const wComplaints = allComplaints.filter(c => c.worker_id === w.id);
+          const completed = wComplaints.filter(c => isResolved(c.status)).length;
+          const active = wComplaints.filter(c => !isResolved(c.status) && !isRejected(c.status)).length;
           return {
             ...w,
-            completedCount: completed || 0,
-            activeCount: active || 0,
+            completedCount: completed,
+            activeCount: active,
           };
-        }));
+        });
 
         const sorted = leaderboard
           .sort((a, b) => b.completedCount - a.completedCount)
@@ -239,6 +227,17 @@ export const Analytics = () => {
     };
 
     fetchAll();
+
+    const channel = supabase
+      .channel('analytics-realtime-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'complaints' }, () => {
+        fetchAll();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, [timePeriod]);
 
   return (
@@ -251,7 +250,7 @@ export const Analytics = () => {
         </div>
         <div className="flex gap-3">
           <div className="flex gap-2">
-            {(['Last 7 Days', 'Last Month', 'Last 3 Months'] as Period[]).map((period) => (
+            {(['All Time', 'Last 7 Days', 'Last Month', 'Last 3 Months'] as Period[]).map((period) => (
               <Button
                 key={period}
                 variant={timePeriod === period ? 'default' : 'outline'}

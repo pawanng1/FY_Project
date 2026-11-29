@@ -7,7 +7,8 @@ import {
   BarChart3, 
   Settings, 
   ChevronLeft,
-  Layers
+  Layers,
+  Trash2
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { cn } from '../ui/utils';
@@ -23,6 +24,7 @@ const menuItems = [
   { icon: Building2, label: 'Departments', path: '/departments' },
   { icon: Users, label: 'Workers', path: '/workers' },
   { icon: BarChart3, label: 'Analytics', path: '/analytics' },
+  { icon: Trash2, label: 'Lifecycle', path: '/settings?tab=lifecycle' },
   { icon: Settings, label: 'Settings', path: '/settings' },
 ];
 
@@ -70,8 +72,11 @@ export const Sidebar = ({ isCollapsed, onToggle }: SidebarProps) => {
       <nav className="flex-1 py-6 px-3 overflow-y-auto">
         <ul className="space-y-1">
           {menuItems.map((item) => {
-            const isActive = location.pathname === item.path || 
-                           (item.path !== '/' && location.pathname.startsWith(item.path));
+            const currentFull = location.pathname + location.search;
+            const isActive = item.path.includes('?')
+              ? currentFull === item.path
+              : (location.pathname === item.path && !location.search) || 
+                (item.path !== '/' && !item.path.includes('?') && location.pathname.startsWith(item.path) && !location.search.includes('tab=lifecycle'));
             
             return (
               <li key={item.path}>

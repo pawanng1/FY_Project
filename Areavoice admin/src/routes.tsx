@@ -15,21 +15,26 @@ import { Notifications } from "./pages/Notifications";
 import { MapView } from "./pages/MapView";
 import { NotFound } from "./pages/NotFound";
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
+import { RouteErrorBoundary } from "./components/common/ErrorBoundary";
 
 export const router = createBrowserRouter([
   {
     path: "/login",
     Component: Login,
+    ErrorBoundary: RouteErrorBoundary,
   },
   {
     path: "/forgot-password",
     Component: ForgotPassword,
+    ErrorBoundary: RouteErrorBoundary,
   },
   {
     element: <ProtectedRoute />,
+    ErrorBoundary: RouteErrorBoundary,
     children: [
       {
         element: <Layout />,
+        ErrorBoundary: RouteErrorBoundary,
         children: [
           {
             path: "/",
@@ -82,5 +87,6 @@ export const router = createBrowserRouter([
   {
     path: "*",
     Component: NotFound,
+    ErrorBoundary: RouteErrorBoundary,
   },
 ]);

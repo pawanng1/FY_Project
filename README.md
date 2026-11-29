@@ -30,7 +30,10 @@ The system empowers citizens to report geo-tagged civic grievances with real-tim
 ### 🏛️ Admin & Management Portal
 - **Centralized Grievance Registry**: Filter and search through incoming reports across categories and areas.
 - **Worker Management**: Allocation of field personnel, worker dispatching, and resolution auditing.
-- **Database Maintenance Utilities**: Built-in automated management scripts for database integrity and administrative oversight.
+- **🤖 Google Gemma 4 & Gemini AI Triage**: Automated vision and defect analysis (identifies potholes, garbage overflow, water leakage, streetlights, and damaged roads).
+- **🛡️ AI Fraud & Spam Filtering**: Evaluates fraud probability and automatically flags or purges invalid, non-civic, or meme photo uploads.
+- **⚡ Intelligent Auto-Assignment**: Automatically scores priority (1-5 scale) and assigns grievances to department workers.
+- **🧹 Storage & Lifecycle Automation**: On-demand maintenance passes to purge resolved records past retention and clean up media storage.
 
 ---
 
@@ -44,7 +47,8 @@ The system empowers citizens to report geo-tagged civic grievances with real-tim
 - **Animation & Gestures**: React Native Reanimated (v4), Gesture Handler
 - **Maps & Geolocation**: Expo Location, Leaflet mapping
 
-### **Backend & Cloud Infrastructure**
+### **Backend, AI & Cloud Infrastructure**
+- **AI & Computer Vision**: Google Gemma 4 (26B) & Gemini 2.5 Flash for vision triage, defect detection, and civic fraud classification
 - **BaaS / Database**: [Supabase](https://supabase.com/) (PostgreSQL Database, Row-Level Security, Realtime Subscriptions)
 - **Authentication**: Supabase Auth (Email / Password & Role-based Access)
 - **Storage**: Supabase Storage buckets for complaint attachments and evidence photos

@@ -7,6 +7,7 @@ import { Button } from '../components/ui/button';
 import {
   ArrowLeft, MapPin, Phone, Mail, Eye, ArrowUp,
   CheckCircle, AlertTriangle, Clock, Building2, Loader2, X,
+  Sparkles, ShieldCheck, Layers, Camera, CheckCircle2, ShieldAlert, Trash2, Timer, Bot
 } from 'lucide-react';
 import { formatDate } from '../utils/mockData';
 import { supabase } from '../utils/supabase';
@@ -14,6 +15,10 @@ import { motion } from 'motion/react';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { analyzeComplaintWithGemma, AiTriageResult } from '../utils/aiTriageService';
+import { getPriorityBadge } from '../utils/deduplication';
+import { flagAndDeleteFraudComplaint, scheduleResolvedDeletion } from '../utils/lifecycleService';
+import { autoAssignComplaintToWorker } from '../utils/autoAssignService';
 
 delete (L.Icon.Default.prototype as any)._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -61,10 +66,19 @@ export const ComplaintDetail = () => {
   const [errorMsg, setErrorMsg]         = useState('');
   const [successMsg, setSuccessMsg]     = useState('');
 
+  // AI & Cluster state
+  const [aiAnalyzing, setAiAnalyzing]   = useState(false);
+  const [aiResult, setAiResult]         = useState<AiTriageResult | null>(null);
+
   // ── Data fetching ──────────────────────────────────────────────────────────
   const fetchComplaint = useCallback(async () => {
     const { data } = await supabase.from('complaints').select('*').eq('id', id).single();
-    if (data) setComplaint(data);
+    if (data) {
+      setComplaint(data);
+      if (data.ai_analysis && Object.keys(data.ai_analysis).length > 0) {
+        setAiResult(data.ai_analysis);
+      }
+    }
     setLoading(false);
   }, [id]);
 
@@ -84,9 +98,9 @@ export const ComplaintDetail = () => {
       const { data, error } = await q;
       if (selectedDept && (!data || data.length === 0) && !error) {
         const { data: all } = await supabase.from('profiles').select('id, name, worker_id, department_id').eq('role', 'worker');
-        setWorkers(all || []);
+        setWorkers((all || []).filter((w: any) => w.worker_id !== 'WRK-002'));
       } else {
-        setWorkers(data || []);
+        setWorkers((data || []).filter((w: any) => w.worker_id !== 'WRK-002'));
       }
       setWorkerLoading(false);
     };
@@ -96,10 +110,89 @@ export const ComplaintDetail = () => {
   // ── Actions ────────────────────────────────────────────────────────────────
   const updateStatus = async (status: string) => {
     setActionLoading(true);
-    const { error } = await supabase.from('complaints').update({ status }).eq('id', id);
-    if (!error) { setSuccessMsg(`Status updated to ${status}`); await fetchComplaint(); setTimeout(() => setSuccessMsg(''), 3000); }
-    else setErrorMsg(`Failed: ${error.message}`);
+    const updatePayload: any = { status };
+    if (status === 'Resolved') {
+      updatePayload.resolved_at = new Date().toISOString();
+      // Schedule auto-deletion 2 days after resolution
+      updatePayload.auto_delete_at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    }
+    const { error } = await supabase.from('complaints').update(updatePayload).eq('id', id);
+    if (!error) {
+      if (status === 'Resolved') {
+        setSuccessMsg(`✅ Status set to Resolved. Complaint will auto-delete in 2 days.`);
+      } else {
+        setSuccessMsg(`Status updated to ${status}`);
+      }
+      await fetchComplaint();
+      setTimeout(() => setSuccessMsg(''), 5000);
+    } else {
+      setErrorMsg(`Failed: ${error.message}`);
+    }
     setActionLoading(false);
+  };
+
+  const handleFlagFraud = async () => {
+    if (!complaint) return;
+    const confirmed = window.confirm(
+      `⚠️ FLAG AS FRAUD & DELETE\n\nThis will permanently delete complaint ${complaint.complaint_number} and all its photos immediately.\n\nThis action cannot be undone. Continue?`
+    );
+    if (!confirmed) return;
+    setActionLoading(true);
+    const ok = await flagAndDeleteFraudComplaint(complaint.id);
+    if (ok) {
+      navigate('/complaints');
+    } else {
+      setErrorMsg('Failed to delete fraud complaint. Try again.');
+      setActionLoading(false);
+    }
+  };
+
+  const handleAutoAssignToWRK001 = async () => {
+    if (!complaint) return;
+    setActionLoading(true);
+    setErrorMsg('');
+    const res = await autoAssignComplaintToWorker(complaint.id, complaint);
+    if (res.success) {
+      setSuccessMsg(`🤖 AI Auto-Assigned to ${res.workerName} (${res.departmentName}) with Priority ${res.priorityScore}!`);
+      await fetchComplaint();
+      setTimeout(() => setSuccessMsg(''), 5000);
+    } else {
+      setErrorMsg(res.error || 'Failed to auto-assign complaint.');
+    }
+    setActionLoading(false);
+  };
+
+  const handleRunAiTriage = async () => {
+    if (!complaint) return;
+    setAiAnalyzing(true);
+    try {
+      const res = await analyzeComplaintWithGemma({
+        category: complaint.category,
+        description: complaint.description,
+        photoUrl: complaint.photo_url,
+      });
+      setAiResult(res);
+
+      // Persist to database if table has columns
+      await supabase
+        .from('complaints')
+        .update({
+          ai_analysis: res,
+          ai_category: res.detectedCategory,
+          ai_confidence: res.confidence,
+          fraud_score: res.fraudScore,
+          severity: res.severity,
+        })
+        .eq('id', id);
+
+      setSuccessMsg('Gemma 4 AI analysis completed successfully!');
+      setTimeout(() => setSuccessMsg(''), 3000);
+    } catch (e: any) {
+      console.error('AI Triage error:', e);
+      setErrorMsg('Failed to run Gemma 4 analysis.');
+    } finally {
+      setAiAnalyzing(false);
+    }
   };
 
   const handleAssign = async () => {
@@ -138,8 +231,7 @@ export const ComplaintDetail = () => {
   const openModal  = () => { setSelectedDept(''); setSelectedWorker(''); setErrorMsg(''); setModalOpen(true); };
   const closeModal = () => { if (actionLoading) return; setModalOpen(false); setSelectedDept(''); setSelectedWorker(''); setErrorMsg(''); };
 
-  // ── Portal Modal — called as {renderModal()}, NOT as <RenderModal/> ────────
-  // This pattern bypasses JSX component type checking for ReactPortal entirely.
+  // ── Portal Modal ──────────────────────────────────────────────────────────
   const renderModal = () => {
     if (!modalOpen) return null;
     const title = ['assigned', 'in_progress'].includes(ns ?? '')
@@ -197,7 +289,6 @@ export const ComplaintDetail = () => {
     );
   };
 
-  // ── Loading / not found states ─────────────────────────────────────────────
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
@@ -228,24 +319,75 @@ export const ComplaintDetail = () => {
   const statusColor = STATUS_COLORS[complaint.status] || STATUS_COLORS[Object.keys(STATUS_COLORS).find(k => normalizeStatus(k) === ns) || ''] || '';
   const lat = complaint.latitude;
   const lng = complaint.longitude;
+  const calculatedPriorityScore = complaint.priority_score ?? (
+    complaint.category === 'water_leakage' || complaint.category === 'damaged_road' ? 75 :
+    complaint.category === 'pothole' || complaint.category === 'broken_streetlight' ? 65 : 45
+  );
+  const priorityBadge = getPriorityBadge(calculatedPriorityScore);
 
-  // ── Main render ────────────────────────────────────────────────────────────
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
 
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-4">
         <div className="flex items-center gap-4">
           <Button variant="outline" size="sm" onClick={() => navigate('/complaints')} className="gap-2">
             <ArrowLeft className="w-4 h-4" /> Back
           </Button>
           <div>
-            <h1 className="text-3xl font-bold text-[#1F2937]">Complaint {complaint.complaint_number}</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-3xl font-bold text-[#1F2937]">Complaint {complaint.complaint_number}</h1>
+              {complaint.is_master && complaint.duplicate_count > 0 && (
+                <Badge className="bg-[#8B5CF6] text-white flex items-center gap-1">
+                  <Layers className="w-3 h-3" /> Master ({complaint.duplicate_count + 1} Reports)
+                </Badge>
+              )}
+            </div>
             <p className="text-[#6B7280] text-sm mt-1">Submitted on {formatDate(new Date(complaint.created_at))}</p>
           </div>
         </div>
-        <Badge variant="outline" className={`text-base px-4 py-2 ${statusColor}`}>{statusLabel}</Badge>
+        <div className="flex items-center gap-3 flex-wrap">
+          <div
+            className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold shadow-xs"
+            style={{ color: priorityBadge.color, backgroundColor: priorityBadge.bgColor }}
+          >
+            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: priorityBadge.color }} />
+            <span>Priority: {priorityBadge.label}</span>
+          </div>
+          <Badge variant="outline" className={`text-base px-4 py-1.5 font-semibold ${statusColor}`}>{statusLabel}</Badge>
+          {!complaint.worker_assigned && ns !== 'resolved' && (
+            <Button
+              size="sm"
+              onClick={openModal}
+              className="bg-[#2563EB] hover:bg-[#1D4ED8] active:bg-[#1E40AF] text-white gap-2 shadow-xs"
+            >
+              <Building2 className="w-4 h-4" /> Assign Worker
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleFlagFraud}
+            disabled={actionLoading}
+            className="gap-2 border-red-300 text-red-600 hover:bg-red-50 hover:border-red-400"
+          >
+            <Trash2 className="w-4 h-4" />
+            Flag Fraud & Delete
+          </Button>
+        </div>
       </div>
+
+      {/* Lifecycle Banner */}
+      {complaint.auto_delete_at && (
+        <div className="bg-[#FEF3C7] border border-[#FDE68A] text-[#92400E] rounded-lg px-4 py-3 text-sm flex items-center gap-2">
+          <Timer className="w-4 h-4 shrink-0" />
+          <span>
+            <strong>Auto-Deletion Scheduled:</strong> This complaint will be automatically deleted on{' '}
+            <strong>{new Date(complaint.auto_delete_at).toLocaleString()}</strong>
+            {complaint.is_fraud_flagged ? ' (Flagged as Fraud)' : ' (2 days after resolution)'}
+          </span>
+        </div>
+      )}
 
       {/* Toasts */}
       {successMsg && (
@@ -261,17 +403,93 @@ export const ComplaintDetail = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
-        {/* ── Left column ── */}
+        {/* ── Left column (Photos & Details) ── */}
         <div className="lg:col-span-2 space-y-6">
 
-          {/* Photo */}
-          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
-            className="bg-white rounded-xl p-6 border border-[#E5E7EB]">
-            {complaint.photo_url
-              ? <img src={complaint.photo_url} alt="Complaint" className="w-full h-96 object-cover rounded-lg" />
-              : <div className="w-full h-48 bg-[#F3F4F6] rounded-lg flex items-center justify-center text-[#6B7280]">No photo submitted</div>
-            }
-          </motion.div>
+          {/* BEFORE & AFTER RESOLUTION PROOF CARD */}
+          {complaint.resolution_proof_url ? (
+            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
+              className="bg-white rounded-xl p-6 border-2 border-[#10B981] shadow-sm">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-6 h-6 text-[#10B981]" />
+                  <div>
+                    <h3 className="text-lg font-bold text-[#065F46]">Verified Resolution Proof (Before &amp; After)</h3>
+                    <p className="text-xs text-[#059669]">Field worker completed this issue and uploaded verified photographic evidence.</p>
+                  </div>
+                </div>
+                <Badge className="bg-[#10B981] text-white">Work Completed</Badge>
+              </div>
+
+              {/* Side-by-side comparison */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6B7280] mb-2 uppercase">
+                    <Camera className="w-3.5 h-3.5" /> Before (Citizen Report)
+                  </div>
+                  {complaint.photo_url ? (
+                    <img
+                      src={complaint.photo_url}
+                      alt="Before Issue"
+                      className="w-full h-64 object-cover rounded-lg border border-[#E5E7EB]"
+                    />
+                  ) : (
+                    <div className="w-full h-64 bg-[#F3F4F6] rounded-lg flex items-center justify-center text-sm text-[#6B7280]">
+                      No photo submitted
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#10B981] mb-2 uppercase">
+                    <CheckCircle className="w-3.5 h-3.5 text-[#10B981]" /> After (Worker Proof)
+                  </div>
+                  <img
+                    src={complaint.resolution_proof_url}
+                    alt="Resolution Proof"
+                    className="w-full h-64 object-cover rounded-lg border-2 border-[#10B981]"
+                  />
+                </div>
+              </div>
+
+              {/* Resolution details */}
+              <div className="mt-4 p-4 rounded-lg bg-[#F0FDF4] border border-[#DCFCE7] space-y-2">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-[#065F46] font-medium">Assigned Worker:</span>
+                  <span className="font-semibold text-[#1F2937]">{complaint.worker_assigned || 'Municipal Field Worker'}</span>
+                </div>
+                {complaint.resolved_at && (
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-[#065F46] font-medium">Resolved Timestamp:</span>
+                    <span className="text-[#1F2937]">{formatDate(new Date(complaint.resolved_at))}</span>
+                  </div>
+                )}
+                {complaint.resolution_notes && (
+                  <div className="text-sm pt-2 border-t border-[#DCFCE7]">
+                    <span className="text-[#065F46] font-medium block mb-1">Field Resolution Notes:</span>
+                    <p className="text-[#1F2937] italic">"{complaint.resolution_notes}"</p>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          ) : (
+            /* Single Photo if not resolved yet */
+            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
+              className="bg-white rounded-xl p-6 border border-[#E5E7EB]">
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-sm font-semibold text-[#6B7280] uppercase flex items-center gap-1.5">
+                  <Camera className="w-4 h-4 text-[#2563EB]" /> Submitted Photo Evidence
+                </span>
+                {ns === 'resolved' && (
+                  <span className="text-xs text-[#F59E0B]">Resolution photo pending upload</span>
+                )}
+              </div>
+              {complaint.photo_url
+                ? <img src={complaint.photo_url} alt="Complaint" className="w-full h-96 object-cover rounded-lg" />
+                : <div className="w-full h-48 bg-[#F3F4F6] rounded-lg flex items-center justify-center text-[#6B7280]">No photo submitted</div>
+              }
+            </motion.div>
+          )}
 
           {/* Details */}
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
@@ -338,8 +556,8 @@ export const ComplaintDetail = () => {
                     {ns !== 'verified' && <div className="w-0.5 flex-1 bg-[#E5E7EB] mt-2" />}
                   </div>
                   <div className="flex-1 pb-6">
-                    <p className="font-medium text-[#1F2937]">Verified by Admin</p>
-                    <p className="text-sm text-[#6B7280]">Complaint verified and approved</p>
+                    <p className="font-medium text-[#1F2937]">Verified &amp; Inspected</p>
+                    <p className="text-sm text-[#6B7280]">Complaint verified by AI / Admin</p>
                   </div>
                 </div>
               )}
@@ -367,7 +585,7 @@ export const ComplaintDetail = () => {
                   </div>
                   <div className="flex-1 pb-6">
                     <p className="font-medium text-[#1F2937]">Work In Progress</p>
-                    <p className="text-sm text-[#6B7280]">Field worker is actively working on this</p>
+                    <p className="text-sm text-[#6B7280]">Field worker is actively resolving this</p>
                   </div>
                 </div>
               )}
@@ -378,7 +596,9 @@ export const ComplaintDetail = () => {
                   </div>
                   <div className="flex-1">
                     <p className="font-medium text-[#1F2937]">Complaint Resolved</p>
-                    <p className="text-sm text-[#6B7280]">{complaint.resolved_at ? `Completed on ${formatDate(new Date(complaint.resolved_at))}` : 'Issue has been resolved'}</p>
+                    <p className="text-sm text-[#6B7280]">
+                      {complaint.resolved_at ? `Completed on ${formatDate(new Date(complaint.resolved_at))}` : 'Issue has been resolved with verified proof'}
+                    </p>
                   </div>
                 </div>
               )}
@@ -397,8 +617,84 @@ export const ComplaintDetail = () => {
           </motion.div>
         </div>
 
-        {/* ── Right column ── */}
+        {/* ── Right column (AI Triage, Citizens & Actions) ── */}
         <div className="space-y-6">
+
+          {/* GEMMA 4 AI TRIAGE & FRAUD INSPECTION CARD */}
+          <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}
+            className="bg-white rounded-xl p-6 border-2 border-[#3B82F6] shadow-sm space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-[#2563EB]" />
+                <h3 className="text-lg font-bold text-[#1F2937]">Gemma 4 AI Triage</h3>
+              </div>
+              <Badge className="bg-[#2563EB] text-white text-xs">DeepMind 26B-A4B</Badge>
+            </div>
+
+            {aiResult ? (
+              <div className="space-y-3 text-sm">
+                <div className="flex items-center justify-between p-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                  <span className="text-[#6B7280]">Fraud Risk:</span>
+                  <span className={`font-semibold flex items-center gap-1 ${
+                    aiResult.fraudScore === 'Low' ? 'text-[#10B981]' : aiResult.fraudScore === 'Medium' ? 'text-[#F59E0B]' : 'text-[#EF4444]'
+                  }`}>
+                    {aiResult.fraudScore === 'Low' ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
+                    {aiResult.fraudScore} Risk
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between p-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                  <span className="text-[#6B7280]">Detected Defect:</span>
+                  <span className="font-medium text-[#1F2937] text-right max-w-[180px] truncate" title={aiResult.detectedDefect}>
+                    {aiResult.detectedDefect}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between p-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                  <span className="text-[#6B7280]">Category Match:</span>
+                  <Badge variant="outline" className={aiResult.categoryMatch ? 'text-[#10B981] border-[#10B981]' : 'text-[#F59E0B] border-[#F59E0B]'}>
+                    {aiResult.categoryMatch ? '✓ Verified Match' : '⚠ Mismatch'}
+                  </Badge>
+                </div>
+
+                <div className="flex items-center justify-between p-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                  <span className="text-[#6B7280]">Severity Rating:</span>
+                  <span className="font-semibold text-[#1F2937]">
+                    {aiResult.severity} ({aiResult.severityScore}/5)
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between p-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                  <span className="text-[#6B7280]">Suggested Dept:</span>
+                  <span className="font-medium text-[#2563EB]">{aiResult.suggestedDepartment}</span>
+                </div>
+
+                <div className="p-3 bg-[#EFF6FF] rounded-lg border border-[#DBEAFE] text-xs text-[#1E40AF]">
+                  <strong>AI Assessment:</strong> {aiResult.summary}
+                </div>
+              </div>
+            ) : (
+              <div className="text-center py-4 text-sm text-[#6B7280]">
+                <p className="mb-3">No AI inspection run yet for this complaint.</p>
+              </div>
+            )}
+
+            <Button
+              onClick={handleRunAiTriage}
+              disabled={aiAnalyzing}
+              className="w-full bg-[#2563EB] hover:bg-[#1E40AF] gap-2"
+            >
+              {aiAnalyzing ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" /> Analyzing with Gemma 4...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" /> {aiResult ? 'Re-inspect with Gemma 4' : 'Run Gemma 4 AI Inspection'}
+                </>
+              )}
+            </Button>
+          </motion.div>
 
           {/* Citizen */}
           <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}
@@ -428,10 +724,10 @@ export const ComplaintDetail = () => {
             </div>
           </motion.div>
 
-          {/* Engagement */}
+          {/* Engagement & Cluster info */}
           <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.1 }}
             className="bg-white rounded-xl p-6 border border-[#E5E7EB]">
-            <h3 className="text-lg font-semibold text-[#1F2937] mb-4">Engagement</h3>
+            <h3 className="text-lg font-semibold text-[#1F2937] mb-4">Engagement &amp; Clustering</h3>
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2"><ArrowUp className="w-4 h-4 text-[#EF4444]" /><span className="text-sm text-[#6B7280]">Upvotes</span></div>
@@ -441,6 +737,12 @@ export const ComplaintDetail = () => {
                 <div className="flex items-center gap-2"><Eye className="w-4 h-4 text-[#6B7280]" /><span className="text-sm text-[#6B7280]">Views</span></div>
                 <span className="font-semibold text-[#1F2937]">{complaint.views_count || 0}</span>
               </div>
+              {complaint.duplicate_count > 0 && (
+                <div className="p-3 bg-[#F3E8FF] rounded-lg border border-[#E9D5FF] text-xs text-[#6B21A8] flex items-center justify-between">
+                  <span className="font-medium flex items-center gap-1.5"><Layers className="w-4 h-4" /> Cluster Reports:</span>
+                  <span className="font-bold">{complaint.duplicate_count} nearby duplicate(s)</span>
+                </div>
+              )}
             </div>
           </motion.div>
 
@@ -473,19 +775,26 @@ export const ComplaintDetail = () => {
             <div className="space-y-3">
               {ns === 'pending' && (
                 <>
-                  <Button className="w-full bg-[#2563EB] hover:bg-[#1E40AF]" onClick={() => updateStatus('Verified')} disabled={actionLoading}>
-                    {actionLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <CheckCircle className="w-4 h-4 mr-2" />}
-                    Verify Complaint
+                  <Button className="w-full bg-[#2563EB] hover:bg-[#1D4ED8] active:bg-[#1E40AF] text-white shadow-xs" onClick={() => updateStatus('Verified')} disabled={actionLoading}>
+                    <CheckCircle className="w-4 h-4 mr-2" /> Verify Complaint
                   </Button>
-                  <Button variant="outline" className="w-full text-[#EF4444] border-[#EF4444] hover:bg-[#FEE2E2]" onClick={() => updateStatus('Rejected')} disabled={actionLoading}>
-                    <AlertTriangle className="w-4 h-4 mr-2" /> Mark as Fraudulent
+                  <Button variant="outline" className="w-full" onClick={openModal} disabled={actionLoading}>
+                    <Building2 className="w-4 h-4 mr-2" /> Assign Department / Worker
+                  </Button>
+                  <Button variant="outline" className="w-full text-[#EF4444] border-[#FECACA] hover:bg-[#FEE2E2]" onClick={handleFlagFraud} disabled={actionLoading}>
+                    <Trash2 className="w-4 h-4 mr-2" /> Flag Fraud &amp; Delete
                   </Button>
                 </>
               )}
               {ns === 'verified' && (
-                <Button className="w-full bg-[#2563EB] hover:bg-[#1E40AF]" onClick={openModal}>
-                  <Building2 className="w-4 h-4 mr-2" /> Assign Department &amp; Worker
-                </Button>
+                <>
+                  <Button className="w-full bg-[#2563EB] hover:bg-[#1D4ED8] active:bg-[#1E40AF] text-white shadow-xs" onClick={openModal}>
+                    <Building2 className="w-4 h-4 mr-2" /> Assign Department / Worker
+                  </Button>
+                  <Button variant="outline" className="w-full text-[#EF4444] border-[#FECACA] hover:bg-[#FEE2E2]" onClick={handleFlagFraud} disabled={actionLoading}>
+                    <Trash2 className="w-4 h-4 mr-2" /> Flag Fraud &amp; Delete
+                  </Button>
+                </>
               )}
               {(ns === 'assigned' || ns === 'in_progress') && (
                 <>
@@ -513,7 +822,6 @@ export const ComplaintDetail = () => {
         </div>
       </div>
 
-      {/* Portal modal — called as function, not JSX component */}
       {renderModal()}
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>

@@ -264,8 +264,12 @@ export const mockWorkers: Worker[] = [
   },
 ];
 
-// Helper function to get relative time
-export const getRelativeTime = (date: Date): string => {
+// Helper function to get relative time safely
+export const getRelativeTime = (inputDate: Date | string | number | null | undefined): string => {
+  if (!inputDate) return 'Recently';
+  const date = typeof inputDate === 'string' || typeof inputDate === 'number' ? new Date(inputDate) : inputDate;
+  if (!date || isNaN(date.getTime())) return 'Recently';
+
   const now = new Date();
   const diffInSeconds = Math.floor((now.getTime() - date.getTime()) / 1000);
 
@@ -273,11 +277,15 @@ export const getRelativeTime = (date: Date): string => {
   if (diffInSeconds < 3600) return `${Math.floor(diffInSeconds / 60)} minutes ago`;
   if (diffInSeconds < 86400) return `${Math.floor(diffInSeconds / 3600)} hours ago`;
   if (diffInSeconds < 604800) return `${Math.floor(diffInSeconds / 86400)} days ago`;
-  return date.toLocaleDateString();
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 };
 
-// Helper function to format date
-export const formatDate = (date: Date): string => {
+// Helper function to format date safely
+export const formatDate = (inputDate: Date | string | number | null | undefined): string => {
+  if (!inputDate) return 'N/A';
+  const date = typeof inputDate === 'string' || typeof inputDate === 'number' ? new Date(inputDate) : inputDate;
+  if (!date || isNaN(date.getTime())) return 'N/A';
+
   return date.toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',

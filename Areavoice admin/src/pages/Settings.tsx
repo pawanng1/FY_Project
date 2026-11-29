@@ -1,16 +1,21 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Switch } from '../components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { useAuth } from '../context/AuthContext';
-import { User, Lock, Bell, Settings as SettingsIcon, Users as UsersIcon, Save } from 'lucide-react';
+import { User, Lock, Bell, Settings as SettingsIcon, Users as UsersIcon, Save, Trash2, ShieldAlert, Clock, CheckCircle, CheckCircle2, AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import { motion } from 'motion/react';
-import { toast } from 'sonner@2.0.3';
+import { toast } from 'sonner';
+import { runLifecycleCleanup, LifecycleStats } from '../utils/lifecycleService';
 
 export const Settings = () => {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const currentTab = searchParams.get('tab') || 'profile';
+
   const [notifications, setNotifications] = useState({
     newComplaints: true,
     overdueAlerts: true,
@@ -18,6 +23,10 @@ export const Settings = () => {
     dailySummary: false,
     weeklyReports: true,
   });
+
+  // Lifecycle state
+  const [lifecycleRunning, setLifecycleRunning] = useState(false);
+  const [lifecycleStats, setLifecycleStats] = useState<LifecycleStats | null>(null);
 
   const handleSaveProfile = () => {
     toast.success('Profile updated successfully!');
@@ -35,38 +44,83 @@ export const Settings = () => {
     toast.success('System settings updated!');
   };
 
+  const handleRunCleanup = async () => {
+    setLifecycleRunning(true);
+    setLifecycleStats(null);
+    try {
+      const stats = await runLifecycleCleanup();
+      setLifecycleStats(stats);
+      if (stats.deletedComplaints > 0) {
+        toast.success(`Cleanup complete: Deleted ${stats.deletedComplaints} expired complaints and ${stats.deletedPhotos} photos.`);
+      } else {
+        toast.success('Cleanup complete. No expired complaints found.');
+      }
+    } catch (e: any) {
+      toast.error('Lifecycle cleanup failed: ' + e.message);
+    } finally {
+      setLifecycleRunning(false);
+    }
+  };
+
   return (
-    <div className="space-y-6 max-w-5xl">
+    <div className="space-y-6 max-w-6xl">
       {/* Page Header */}
       <div>
-        <h1 className="text-3xl font-bold text-[#1F2937]">Settings</h1>
-        <p className="text-[#6B7280] mt-1">Manage your account and system preferences</p>
+        <h1 className="text-3xl font-bold text-[#1F2937]">Settings &amp; Administration</h1>
+        <p className="text-[#6B7280] mt-1">Manage portal preferences, security credentials, and autonomous lifecycle policies.</p>
       </div>
 
       {/* Settings Tabs */}
-      <Tabs defaultValue="profile" className="space-y-6">
-        <TabsList className="grid w-full grid-cols-5 lg:w-auto lg:inline-grid">
-          <TabsTrigger value="profile" className="gap-2">
-            <User className="w-4 h-4" />
-            <span className="hidden sm:inline">Profile</span>
-          </TabsTrigger>
-          <TabsTrigger value="security" className="gap-2">
-            <Lock className="w-4 h-4" />
-            <span className="hidden sm:inline">Security</span>
-          </TabsTrigger>
-          <TabsTrigger value="notifications" className="gap-2">
-            <Bell className="w-4 h-4" />
-            <span className="hidden sm:inline">Notifications</span>
-          </TabsTrigger>
-          <TabsTrigger value="system" className="gap-2">
-            <SettingsIcon className="w-4 h-4" />
-            <span className="hidden sm:inline">System</span>
-          </TabsTrigger>
-          <TabsTrigger value="users" className="gap-2">
-            <UsersIcon className="w-4 h-4" />
-            <span className="hidden sm:inline">Users</span>
-          </TabsTrigger>
-        </TabsList>
+      <Tabs value={currentTab} onValueChange={(val: string) => setSearchParams({ tab: val })} className="space-y-6">
+        <div className="bg-[#F3F4F6] p-1.5 rounded-2xl border border-[#E5E7EB] shadow-xs">
+          <TabsList className="flex flex-wrap items-center gap-2 bg-transparent h-auto p-0 w-full justify-start">
+            <TabsTrigger
+              value="profile"
+              className="gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all data-[state=active]:bg-white data-[state=active]:text-[#2563EB] data-[state=active]:shadow-sm"
+            >
+              <User className="w-4 h-4" />
+              <span>Profile</span>
+            </TabsTrigger>
+            <TabsTrigger
+              value="security"
+              className="gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all data-[state=active]:bg-white data-[state=active]:text-[#2563EB] data-[state=active]:shadow-sm"
+            >
+              <Lock className="w-4 h-4" />
+              <span>Security</span>
+            </TabsTrigger>
+            <TabsTrigger
+              value="notifications"
+              className="gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all data-[state=active]:bg-white data-[state=active]:text-[#2563EB] data-[state=active]:shadow-sm"
+            >
+              <Bell className="w-4 h-4" />
+              <span>Notifications</span>
+            </TabsTrigger>
+            <TabsTrigger
+              value="system"
+              className="gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all data-[state=active]:bg-white data-[state=active]:text-[#2563EB] data-[state=active]:shadow-sm"
+            >
+              <SettingsIcon className="w-4 h-4" />
+              <span>System</span>
+            </TabsTrigger>
+            <TabsTrigger
+              value="lifecycle"
+              className="gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all data-[state=active]:bg-white data-[state=active]:text-[#DC2626] data-[state=active]:shadow-sm border border-transparent data-[state=active]:border-red-200"
+            >
+              <Trash2 className="w-4 h-4 text-[#EF4444]" />
+              <span className="font-bold text-[#991B1B]">Lifecycle</span>
+              <span className="bg-[#FEE2E2] text-[#DC2626] text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                Auto
+              </span>
+            </TabsTrigger>
+            <TabsTrigger
+              value="users"
+              className="gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all data-[state=active]:bg-white data-[state=active]:text-[#2563EB] data-[state=active]:shadow-sm"
+            >
+              <UsersIcon className="w-4 h-4" />
+              <span>Users</span>
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
         {/* Profile Tab */}
         <TabsContent value="profile">
@@ -174,7 +228,7 @@ export const Settings = () => {
                 </div>
                 <Switch
                   checked={notifications.newComplaints}
-                  onCheckedChange={(checked) => setNotifications({ ...notifications, newComplaints: checked })}
+                  onCheckedChange={(checked: boolean) => setNotifications({ ...notifications, newComplaints: checked })}
                 />
               </div>
 
@@ -185,7 +239,7 @@ export const Settings = () => {
                 </div>
                 <Switch
                   checked={notifications.overdueAlerts}
-                  onCheckedChange={(checked) => setNotifications({ ...notifications, overdueAlerts: checked })}
+                  onCheckedChange={(checked: boolean) => setNotifications({ ...notifications, overdueAlerts: checked })}
                 />
               </div>
 
@@ -196,7 +250,7 @@ export const Settings = () => {
                 </div>
                 <Switch
                   checked={notifications.fraudAlerts}
-                  onCheckedChange={(checked) => setNotifications({ ...notifications, fraudAlerts: checked })}
+                  onCheckedChange={(checked: boolean) => setNotifications({ ...notifications, fraudAlerts: checked })}
                 />
               </div>
 
@@ -207,7 +261,7 @@ export const Settings = () => {
                 </div>
                 <Switch
                   checked={notifications.dailySummary}
-                  onCheckedChange={(checked) => setNotifications({ ...notifications, dailySummary: checked })}
+                  onCheckedChange={(checked: boolean) => setNotifications({ ...notifications, dailySummary: checked })}
                 />
               </div>
 
@@ -218,7 +272,7 @@ export const Settings = () => {
                 </div>
                 <Switch
                   checked={notifications.weeklyReports}
-                  onCheckedChange={(checked) => setNotifications({ ...notifications, weeklyReports: checked })}
+                  onCheckedChange={(checked: boolean) => setNotifications({ ...notifications, weeklyReports: checked })}
                 />
               </div>
 
@@ -308,6 +362,156 @@ export const Settings = () => {
                 <Save className="w-4 h-4 mr-2" />
                 Save Settings
               </Button>
+            </div>
+          </motion.div>
+        </TabsContent>
+
+        {/* Lifecycle Management Tab */}
+        <TabsContent value="lifecycle">
+          <motion.div
+            initial={{ opacity: 0, y: 15 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6"
+          >
+            {/* Header info banner */}
+            <div className="bg-white rounded-2xl p-6 border border-[#E5E7EB] shadow-xs flex items-center justify-between flex-wrap gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] animate-pulse" />
+                  <h3 className="text-lg font-bold text-[#1F2937]">Automated Data Retention &amp; Privacy Lifecycle</h3>
+                </div>
+                <p className="text-sm text-[#6B7280] mt-1 max-w-2xl">
+                  AreaVoice automatically enforces municipal data privacy rules and storage optimization. Resolved complaints and verified fraud records are permanently wiped per retention schedules.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0] text-xs font-semibold px-3 py-1.5 rounded-full flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" /> System Active
+                </span>
+              </div>
+            </div>
+
+            {/* Policy Cards Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="bg-white rounded-2xl p-6 border border-[#E5E7EB] shadow-xs border-t-4 border-t-[#F59E0B]">
+                <div className="flex items-center gap-3 mb-3">
+                  <div className="w-10 h-10 bg-[#FEF3C7] rounded-xl flex items-center justify-center text-[#D97706]">
+                    <Clock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="font-semibold text-[#1F2937]">Resolved Issues (48-Hour Purge)</h4>
+                    <span className="text-xs text-[#9CA3AF]">Retention Schedule</span>
+                  </div>
+                </div>
+                <p className="text-sm text-[#4B5563] leading-relaxed">
+                  Complaints marked as <span className="font-semibold text-[#10B981]">Resolved</span> are automatically purged from both the database and cloud photo storage <span className="font-semibold text-[#1F2937]">2 days (48 hours)</span> after field completion. This ensures citizen privacy and keeps municipal maps uncluttered.
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-6 border border-[#E5E7EB] shadow-xs border-t-4 border-t-[#EF4444]">
+                <div className="flex items-center gap-3 mb-3">
+                  <div className="w-10 h-10 bg-[#FEE2E2] rounded-xl flex items-center justify-center text-[#DC2626]">
+                    <ShieldAlert className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="font-semibold text-[#1F2937]">Fraud &amp; Spam (Instant Deletion)</h4>
+                    <span className="text-xs text-[#9CA3AF]">Zero-Tolerance Rule</span>
+                  </div>
+                </div>
+                <p className="text-sm text-[#4B5563] leading-relaxed">
+                  Any complaint flagged as <span className="font-semibold text-[#DC2626]">Fraud</span> by Gemma 4 AI or manually by admins is <span className="font-semibold text-[#1F2937]">immediately deleted</span> alongside uploaded photos. Prevents database bloating and denies fraudulent activity footprint.
+                </p>
+              </div>
+            </div>
+
+            {/* Manual Maintenance Action Card */}
+            <div className="bg-white rounded-2xl p-6 border border-[#E5E7EB] shadow-xs space-y-5">
+              <div className="flex items-center justify-between flex-wrap gap-4">
+                <div>
+                  <h4 className="text-base font-semibold text-[#1F2937]">On-Demand Maintenance Pass</h4>
+                  <p className="text-sm text-[#6B7280] mt-0.5">
+                    Trigger an immediate scan to identify and purge any overdue resolved cases or flagged entries.
+                  </p>
+                </div>
+                <Button
+                  onClick={handleRunCleanup}
+                  disabled={lifecycleRunning}
+                  className="bg-[#EF4444] hover:bg-[#DC2626] active:bg-[#B91C1C] text-white gap-2 shadow-xs"
+                >
+                  {lifecycleRunning ? (
+                    <><Loader2 className="w-4 h-4 animate-spin" /> Running Cleanup...</>
+                  ) : (
+                    <><RefreshCw className="w-4 h-4" /> Run Cleanup Now</>
+                  )}
+                </Button>
+              </div>
+
+              {/* Stats after cleanup */}
+              {lifecycleStats && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  className="bg-[#F9FAFB] rounded-xl p-5 border border-[#E5E7EB] space-y-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle className="w-5 h-5 text-[#10B981]" />
+                      <h5 className="font-semibold text-[#1F2937]">Last Cleanup Results</h5>
+                    </div>
+                    <span className="text-xs text-[#6B7280]">
+                      {new Date(lifecycleStats.checkedAt).toLocaleTimeString()} · {new Date(lifecycleStats.checkedAt).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    {[
+                      { label: 'Total Deleted', value: lifecycleStats.deletedComplaints, color: '#EF4444' },
+                      { label: 'Fraud Removed', value: lifecycleStats.fraudDeleted, color: '#8B5CF6' },
+                      { label: 'Resolved Expired', value: lifecycleStats.resolvedExpired, color: '#F59E0B' },
+                      { label: 'Photos Removed', value: lifecycleStats.deletedPhotos, color: '#2563EB' },
+                    ].map(stat => (
+                      <div key={stat.label} className="bg-white rounded-xl p-3.5 border border-[#E5E7EB] text-center shadow-2xs">
+                        <div className="text-2xl font-bold" style={{ color: stat.color }}>{stat.value}</div>
+                        <div className="text-xs font-medium text-[#6B7280] mt-1">{stat.label}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {lifecycleStats.errors.length > 0 && (
+                    <div className="p-3 bg-[#FEE2E2] rounded-lg">
+                      <div className="flex items-center gap-2 text-[#991B1B] text-xs font-medium mb-1">
+                        <AlertTriangle className="w-4 h-4" /> Errors reported:
+                      </div>
+                      {lifecycleStats.errors.map((err, i) => (
+                        <p key={i} className="text-xs text-[#B91C1C]">{err}</p>
+                      ))}
+                    </div>
+                  )}
+                </motion.div>
+              )}
+            </div>
+
+            {/* Architecture Architecture Sync Box */}
+            <div className="bg-white rounded-2xl p-6 border border-[#E5E7EB] shadow-xs border-l-4 border-l-[#10B981]">
+              <div className="flex items-center gap-2 mb-3">
+                <CheckCircle2 className="w-5 h-5 text-[#059669]" />
+                <h4 className="font-semibold text-[#1F2937]">PostgreSQL Lifecycle Architecture</h4>
+              </div>
+              <p className="text-sm text-[#4B5563] mb-4">
+                Row-level security, cascade policies, and 48-hour scheduled resolution triggers operate autonomously at the database level:
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="bg-[#F9FAFB] rounded-xl p-4 border border-[#E5E7EB]">
+                  <span className="font-semibold text-[#1F2937] text-sm block">Instant Fraud Removal</span>
+                  <p className="text-xs text-[#6B7280] mt-1">Photos and metadata flagged as fraud are removed immediately from Supabase storage and tables.</p>
+                </div>
+                <div className="bg-[#F9FAFB] rounded-xl p-4 border border-[#E5E7EB]">
+                  <span className="font-semibold text-[#1F2937] text-sm block">48h Resolution Purge</span>
+                  <p className="text-xs text-[#6B7280] mt-1">Resolved civic issues auto-expire 2 days after field verification by workers.</p>
+                </div>
+                <div className="bg-[#F9FAFB] rounded-xl p-4 border border-[#E5E7EB]">
+                  <span className="font-semibold text-[#1F2937] text-sm block">Database Row Cascade</span>
+                  <p className="text-xs text-[#6B7280] mt-1">All linked worker tasks, upvotes, and notifications cascade-delete cleanly.</p>
+                </div>
+              </div>
             </div>
           </motion.div>
         </TabsContent>
