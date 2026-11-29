@@ -1,4 +1,4 @@
-# AreaVoice (NagarSeva) - Civic Complaint Reporting & Municipal Tracking System
+# AreaVoice - Civic Complaint Reporting & Municipal Tracking System
 
 > **Final Year Project (FYP) Submission**  
 > **Course / Degree:** Bachelor of Technology / Computer Science & Engineering  
@@ -7,7 +7,7 @@
 ---
 
 ## 📌 Executive Summary & Abstract
-Municipal corporations and civic bodies frequently face delays in addressing civic grievances (such as waste accumulation, water leakage, road damage, and streetlight outages) due to fragmented communication channels. **AreaVoice (NagarSeva)** is an end-to-end mobile and web-enabled civic management platform designed to bridge the gap between citizens, field municipal workers, and municipal administrators.
+Municipal corporations and civic bodies frequently face delays in addressing civic grievances (such as waste accumulation, water leakage, road damage, and streetlight outages) due to fragmented communication channels. **AreaVoice** is an end-to-end mobile and web-enabled civic management platform designed to bridge the gap between citizens, field municipal workers, and municipal administrators.
 
 The system empowers citizens to report geo-tagged civic grievances with real-time photographs, categorisation, and precise GPS coordinates. Municipal administrators assign and track complaints, while field workers update task statuses with resolution proofs directly from the field.
 
@@ -132,7 +132,7 @@ Key entities include:
 ---
 
 ## 🎓 Academic Submission Details
-- **Project Name:** AreaVoice (NagarSeva App)
-- **Project Type:** Final Year Project (FYP) / Capstone Project
-- **Developer / Submitter:** Pawan Kumar ([@pawanng1](https://github.com/pawanng1))
+- **Project Name:** AreaVoice 
+- **Project Type:** Final Year Project (FYP) 
+- **Developer / Submitter:** PawanG ([@pawanng1](https://github.com/pawanng1))
 - **Status:** Complete & Tested
