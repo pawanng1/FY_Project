@@ -1,0 +1,42 @@
+# EAS Build ignore file - excludes non-app files from cloud upload
+
+# Admin website (not part of the mobile app)
+Areavoice admin/
+
+# Zip archives
+*.zip
+
+# Expo cache and local build artifacts
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native build output (generated during build)
+/ios
+/android
+.kotlin/
+
+# Dependencies (installed fresh during build)
+node_modules/
+
+# Dev scripts (not needed for build)
+checkAdmin.mjs
+createAdmin.mjs
+createWorkers.mjs
+diagnose.mjs
+README_FYAV_BUILD.md
+
+# DB and supabase scripts
+supabase/
+supabase_schema.sql
+
+# Debug and lock files
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.tsbuildinfo
+.DS_Store
+*.pem
+*.orig.*
+.metro-health-check*
